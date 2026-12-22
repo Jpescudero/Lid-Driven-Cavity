@@ -248,3 +248,46 @@ def make_forward_facing_step_case(
             "mean_inlet_velocity": float(mean_inlet_velocity),
         },
     )
+
+
+def make_channel_case(
+    reynolds: float,
+    nx: int = 120,
+    ny: int = 48,
+    channel_length: float = 20.0,
+    channel_height: float = 1.0,
+    mean_inlet_velocity: float = 1.0,
+) -> CaseSpec:
+    """Create a 2D plane channel case (Poiseuille or turbulent mixing-length test).
+
+    Convention (Dean 1978 / Kim, Moin & Moser 1987):
+    - Full channel height ``H = channel_height = 1.0`` (half-height ``delta = 0.5``)
+    - ``Re_m = U_mean * H / nu``
+    - Laminar analytical skin friction: ``Cf = 12 / Re_m``
+    - Turbulent empirical correlation (Dean 1978): ``Cf = 0.073 * Re_m^(-0.25)``
+    """
+    grid = MACGrid(nx=nx, ny=ny, lx=float(channel_length), ly=float(channel_height))
+    u_in = _parabolic_profile(grid.yu, 0.0, float(channel_height), mean_inlet_velocity)
+    target_q = mean_inlet_velocity * channel_height
+    actual_q = float(np.sum(u_in) * grid.dy)
+    if actual_q > 0.0:
+        u_in *= target_q / actual_q
+
+    return CaseSpec(
+        name="plane_channel",
+        grid=grid,
+        reynolds=float(reynolds),
+        west=BoundaryCondition(kind="inlet", u=u_in, v=0.0),
+        east=BoundaryCondition(kind="outlet"),
+        south=BoundaryCondition(kind="wall", u=0.0, v=0.0),
+        north=BoundaryCondition(kind="wall", u=0.0, v=0.0),
+        reference_velocity=float(mean_inlet_velocity),
+        reference_length=float(channel_height),
+        metadata={
+            "benchmark": "Dean (1978) / Kim, Moin & Moser (1987)",
+            "re_definition": "U_mean * H / nu",
+            "channel_height": float(channel_height),
+            "channel_length": float(channel_length),
+            "mean_inlet_velocity": float(mean_inlet_velocity),
+        },
+    )

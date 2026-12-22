@@ -258,6 +258,9 @@ def wall_shear_along_horizontal_wall(
     """
     g = result.case.grid
     uc, _ = result.cell_centered_velocity()
+    # Physically, eddy viscosity vanishes at a no-slip wall (nu_t = 0 at y = 0, ly),
+    # so wall shear stress uses the molecular viscosity nu = 1 / Re (not nu_eff at dy/2).
+    nu_wall = 1.0 / result.case.reynolds
     if wall == "south":
         j0 = 0 if j_wall is None else int(j_wall)
         valid = g.fluid_mask[j0, :] & g.fluid_mask[min(j0 + 1, g.ny - 1), :]
@@ -265,18 +268,16 @@ def wall_shear_along_horizontal_wall(
             valid &= g.solid_mask[j0 - 1, :]
         u1 = uc[j0, valid]
         u2 = uc[j0 + 1, valid]
-        nu_w = result.nu_eff[j0, valid]
         dudn = (9.0 * u1 - u2) / (3.0 * g.dy)
-        tau_w = nu_w * dudn
+        tau_w = nu_wall * dudn
     elif wall == "north":
         j0 = g.ny - 1 if j_wall is None else int(j_wall)
         valid = g.fluid_mask[j0, :] & g.fluid_mask[max(j0 - 1, 0), :]
         u1 = uc[j0, valid]
         u2 = uc[j0 - 1, valid]
-        nu_w = result.nu_eff[j0, valid]
         dudn = (9.0 * u1 - u2) / (3.0 * g.dy)
         # Positive sign convention: tau_w > 0 when forward flow is attached along upper wall
-        tau_w = nu_w * dudn
+        tau_w = nu_wall * dudn
     else:
         raise ValueError("wall must be 'south' or 'north'.")
 

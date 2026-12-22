@@ -10,10 +10,12 @@ from .cases import (
     CaseSpec,
     make_backward_facing_step_case,
     make_cavity_case,
+    make_channel_case,
     make_forward_facing_step_case,
 )
 from .grid import MACGrid
 from .solver import FlowResult, SolverConfig, solve_flow
+from .turbulence import make_prandtl_mixing_length, make_smagorinsky_2d
 
 __all__ = [
     "BoundaryCondition",
@@ -23,6 +25,9 @@ __all__ = [
     "SolverConfig",
     "make_backward_facing_step_case",
     "make_cavity_case",
+    "make_channel_case",
     "make_forward_facing_step_case",
+    "make_prandtl_mixing_length",
+    "make_smagorinsky_2d",
     "solve_flow",
 ]
