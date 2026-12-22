@@ -1,0 +1,17 @@
+# Archivos históricos de la universidad (no subir a GitHub)
+Trabajos Anteriores/
+
+# Python / Jupyter
+__pycache__/
+*.py[cod]
+.ipynb_checkpoints/
+.venv/
+venv/
+
+# Sistema operativo / editores
+.DS_Store
+Thumbs.db
+.vscode/
+
+# Figuras y salidas temporales de validación
+validation/outputs/
