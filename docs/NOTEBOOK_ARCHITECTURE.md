@@ -1,63 +1,53 @@
-# Arquitectura propuesta del Jupyter Notebook (Opción A — FDM educativo validado)
+# Arquitectura del Jupyter Notebook (Opción A — FDM educativo validado)
 
-> **Alcance físico explícito:** Este proyecto (`Lid-Driven-Cavity`) implementa y valida un solver en diferencias finitas **2D incompresible** sobre malla estructurada MAC (`numpy` + `scipy.sparse`, sin Cython/Numba, compatible con Pyodide y exportación JSON a `Jpescudero.github.io`).
-> Su rango físico es **flujo laminar a Reynolds bajos/moderados** (más una extensión didáctica de viscosidad turbulenta algebraica $\nu_t$ en la Fase 4). **No** modela flujo compresible ni capa límite aeronáutica real a `M = 0.2 @ 22 000 ft` ($\text{Re}/m \approx 2.4 \times 10^6$, $y^+=1 \sim 10\,\mu\text{m}$) ni transónico `M = 0.85` (eso corresponde a un proyecto posterior con **OpenFOAM / SU2**).
+> **Origen del proyecto:** Nace de un **proyecto de simulación de la universidad (2014)** escrito originalmente a mano en MATLAB (`PROBLEMA_DE_LA_CAVIDAD.m`, *Software Simulation Project*). Ahora, con ayuda de **IA**, se ha depurado, modernizado en Python puro (`numpy` + `scipy.sparse`, sin Cython/Numba) y validado frente a literatura publicada para publicarlo de forma limpia y reproducible en GitHub y conectarlo en el futuro con [Jpescudero.github.io](https://jpescudero.github.io/).
 
----
-
-## Principio de diseño del notebook
-- **Sin toggles ni widgets ocultos** en el notebook principal: es un documento técnico lineal y reproducible (teoría → ecuaciones discretizadas → código Python paso a paso → validación contra literatura → análisis de capa límite).
-- Reutiliza directamente el paquete `src/fdm_flow/` ya validado por `pytest`.
-- Los *sliders* interactivos vivirán aparte en [Jpescudero.github.io](https://jpescudero.github.io/) consumiendo JSON precalculados (`plotly-json` / `echarts-json`) o `pyodide`.
+> **Alcance físico explícito:** Solver **2D incompresible** en diferencias finitas sobre malla estructurada MAC. Su dominio validado es **flujo laminar a Reynolds bajos/moderados** (con una comparativa posterior frente a viscosidad turbulenta algebraica $\nu_t$ en la Fase 4). **No** modela flujo compresible ni capa límite aeronáutica real a `M = 0.2 @ 22 000 ft` ($\text{Re}/m \approx 2.4 \times 10^6$, $y^+ = 1 \sim 10\,\mu\text{m}$) ni transónico `M = 0.85` (eso corresponde a un proyecto futuro con **OpenFOAM / SU2**).
 
 ---
 
-## Índice propuesto de secciones (`notebooks/01_fdm_flow_walkthrough.ipynb`)
+## Principio de diseño
+- **Sin toggles ni widgets ocultos** en el notebook principal: documento técnico lineal (**teoría → método numérico → código Python → validación → convergencia → capa límite**).
+- **Dos vías comparables bajo la misma interfaz:** `SolverConfig(eddy_viscosity=None)` (laminar puro, ya cerrado) frente a `SolverConfig(eddy_viscosity=...)` (Fase 4, se añadirá **como apartado propio al final** una vez completado y revisado el bloque laminar).
+- **Portabilidad web:** salidas listas vía `FlowResult.to_dict()` para JSON estático (`plotly-json` / `echarts-json`) o ejecución directa en `pyodide`.
 
-### 0. Introducción, legado MATLAB y alcance físico
-- Breve puente desde el trabajo universitario original (`PROBLEMA_DE_LA_CAVIDAD.m`, formulación $\omega\text{–}\psi$): aciertos y bugs detectados (precedencia `1/2*Ax`, índices de contorno en `wcontN`/`wcontS`, `L` asimétrica, corrector AB3/AM2 y adimensionalización).
-- Tabla de regímenes y límites de aplicación: laminar 2D vs. transición 3D vs. aviación real (`M = 0.2` y `M = 0.85` en ISA `22 000 ft`).
+---
 
-### 1. Ecuaciones de Navier-Stokes incompresibles y discretización MAC
-- Forma adimensional en variables primitivas $(u, v, p)$:
-  $$\nabla \cdot \mathbf{u} = 0, \qquad \frac{\partial \mathbf{u}}{\partial t} + \nabla \cdot (\mathbf{u}\otimes\mathbf{u}) = -\nabla p + \nabla \cdot \left[\nu_{\text{eff}} (\nabla \mathbf{u} + \nabla \mathbf{u}^T)\right]$$
-- Diagrama de la **malla escalonada MAC** (`p` en centros, `u` en caras verticales, `v` en caras horizontales) y máscara de sólidos.
-- Por qué MAC $(u,v,p)$ por **proyección incremental (Van Kan)** frente a $\omega\text{–}\psi$: 1 único Poisson con `splu`, presión física directa, soporte natural para $\nu_{\text{eff}}(x,y)$ y esquinas de escalón.
-- Esquemas advectivos comparados (`central`, `upwind1`, `quick`, `hybrid`) y papel del **número de Péclet de celda** ($\text{Pe}_{\text{celda}} = |u|\Delta x / \nu_{\text{eff}}$).
-- Recorrido guiado por las funciones clave de `src/fdm_flow/grid.py` y `src/fdm_flow/solver.py`.
+## Índice de secciones (`notebooks/01_fdm_flow_walkthrough.ipynb`)
+
+### 0. Origen universitario, modernización con IA y alcance físico
+- Historia del proyecto de 2014 en MATLAB (`PROBLEMA_DE_LA_CAVIDAD.m`), aciertos y tabla con los 6 bugs exactos corregidos.
+- Tabla de alcance físico (laminar 2D vs. transición 3D vs. aviación real `M = 0.2` / `M = 0.85` a `22 000 ft`).
+
+### 1. Procedimiento de cálculo numérico
+- Ecuaciones de Navier-Stokes incompresibles adimensionales (con $\nu_{\text{eff}} = \nu + \nu_t$ ya planteado para la comparación futura).
+- Esquema visual y matemática de la **malla escalonada MAC** (`p`, `u`, `v`, `ω`, máscara de sólidos).
+- **Proyección incremental (Van Kan / paso fraccionado)**:
+  1. Predictor con advección **AB2** y difusión **Crank-Nicolson ($\theta = 0.5$)** prefactorizada con `splu(..., permc_spec="MMD_AT_PLUS_A")`.
+  2. Ecuación de Poisson de corrección de presión $\nabla^2 \phi = \nabla \cdot \mathbf{u}^* / \Delta t$.
+  3. Proyección de velocidad (incluyendo la cara de salida abierta) y actualización de $p$.
+- Esquemas advectivos (`central`, `upwind1`, `quick`, `hybrid`), condición **CFL** y número de **Péclet de celda** ($\text{Pe}_{\text{celda}}$).
 
 ### 2. Caso 1 — *Lid-Driven Cavity* (Laminar)
-- Planteamiento del problema y condiciones de contorno ($\text{Re} = U_{\text{lid}} L / \nu$).
-- Ejecución en Python (`Re = 100, 400, 1000`) mostrando residuo, $\max|\nabla\cdot\mathbf{u}|$ y tiempos.
-- Comparativa directa de perfiles centrales $u(0.5, y)$ y $v(x, 0.5)$ frente a **Ghia, Ghia & Shin (1982)** (documentando el *typo* impreso en `Re = 400, x = 0.9063`).
-- Estudio de **convergencia de malla** (`16 → 32 → 64 → 96`): autoconvergencia $O(h^2)$.
-- Comparativa de esquemas advectivos (`upwind1` vs. `hybrid` vs. `central` vs. `quick`) a `Re = 1000`.
-- **Capa límite:** $C_f$ en la tapa móvil ($\propto \text{Re}^{-1/2}$) y capa límite en la pared inferior ($\delta_{99}, \delta^*, \theta, H$, número de nodos dentro de $\delta_{99}$).
+- Ejecución (`Re = 100, 400, 1000`), validación contra **Ghia, Ghia & Shin (1982)** (documentando el *typo* de `Re = 400, x = 0.9063`).
+- **Convergencia numérica:** residuo $L_\infty$ y divergencia $|\nabla \cdot \mathbf{u}|$ frente a iteración.
+- **Comparativa de esquemas advectivos** (`upwind1`, `hybrid`, `central`, `quick`) a `Re = 1000`.
+- **Convergencia de malla (log-log):** autoconvergencia en `Re = 100` y convergencia frente a Ghia en `Re = 400` (`16 → 32 → 64 → 96`, pendiente observada vs. $O(h^2)$).
+- **Capa límite:** $C_{f,\text{lid}} \sim \text{Re}^{-1/2}$ y capa límite inferior ($\delta_{99}, \delta^*, \theta, H$, nodos resueltos).
 
-### 3. Caso 2 — *Backward-Facing Step* (BFS laminar)
-- Geometría (`ER = 2.0`), perfil parabólico de Poiseuille en entrada, salida abierta con proyección consistente ($\max|\nabla\cdot\mathbf{u}| \sim 10^{-15}$) y convención exacta $\text{Re} = U_{\text{mean}} H / \nu = \text{Re}_{D_h}$.
-- Ejecución en Python (`Re = 100, 200, 400, 800`).
-- Validación cuantitativa:
-  - Evolución de $x_1/h$ frente a **Erturk (2008)**.
-  - Burbuja inferior + burbuja superior ($x_1/H, x_2/H, x_3/H$) a `Re = 800` frente a **Gartling (1990)**.
-  - Recuperación analítica del perfil parabólico de **Poiseuille** a la salida.
-  - Nota física sobre **Armaly et al. (1983)**: efectos 3D reales a partir de $\text{Re} \approx 400$.
-- Distribución de $C_f(x)$ en pared inferior y superior localizando separación y reenganche.
-- Variante con bloque sólido aguas arriba (`inlet_length > 0`) mostrando cómo actúa `solid_mask`.
+### 3. Caso 2 — *Backward-Facing Step* (BFS laminar, `ER = 2.0`)
+- Perfil parabólico Poiseuille, salida abierta con proyección consistente, validación frente a **Erturk (2008)** (`x1/h` vs. `Re`) y **Gartling (1990)** (`Re = 800`, ambas burbujas).
+- Recuperación analítica de Poiseuille y meseta de $C_f = 6/\text{Re}$.
+- Convergencia iterativa y variante con bloque sólido aguas arriba (`solid_mask`).
+- Nota física sobre efectos 3D (**Armaly et al., 1983**, $\text{Re} > 400$).
 
-### 4. Caso 3 — *Forward-Facing Step* (FFS laminar)
-- Geometría (`CR = 2.0`), bloque sólido `x >= x_step, y < h` y física de la **esquina entrante**.
-- Ejecución en Python (`Re = 100, 200, 400`).
-- Topología de **doble separación**: vórtice aguas arriba ($x_{\text{sep}}/h$, altura de reenganche sobre la cara vertical $y_{\text{step}}/h$) y burbuja de separación sobre la arista superior ($x_{\text{top}}/h$).
-- Balance de masa global ($|Q_{\text{out}} - Q_{\text{in}}|/Q_{\text{in}}$), recuperación Poiseuille sobre el escalón y evolución de $C_f(x)$ antes y encima del escalón.
-- Diagnóstico de resolución en la esquina y convergencia de malla.
+### 4. Caso 3 — *Forward-Facing Step* (FFS laminar, `CR = 2.0`)
+- Bloque sólido `x >= x_step, y < h`, aceleración ×2–3 y restricción CFL.
+- Doble burbuja de separación (vórtice aguas arriba + burbuja sobre la arista superior), balance de masa global, $C_f = 48/\text{Re}$ sobre el escalón y convergencia iterativa.
 
-### 5. Extensión (Fase 4, posterior a validar laminar) — Viscosidad turbulenta algebraica $\nu_t$
-- Cómo entra $\nu_{\text{eff}}(x,y) = \nu + \nu_t(x,y)$ en el tensor viscoso ya implementado (`_compute_variable_viscous_extra`).
-- Modelo algebraico (Smagorinsky 2D con amortiguamiento cerca de pared / longitud de mezcla de Prandtl).
-- Comparativa directa **laminar vs. $\nu_t$** en los 3 casos y contraste con curvas analíticas/empíricas clásicas (**Blasius** vs. **ley 1/7 / logarítmica**).
-- Discusión honesta de límites: ausencia de *vortex stretching* 3D, $y^+$ del primer nodo y sesgo en $x_r/h$.
+### 5. Exportación de datos hacia `Jpescudero.github.io`
+- Serialización limpia con `FlowResult.to_dict()` (campos y escalares listos para JSON o Pyodide).
 
-### 6. Exportación hacia `Jpescudero.github.io`
-- Uso de `FlowResult.to_dict()` para generar JSON compacto compatible con el contrato `SimulationDataset` (`plotly-json` / `echarts-json`) o empaquetado de `src/fdm_flow/` para `pyodide`.
-- Resumen final de conclusiones y enlace al futuro proyecto aeronáutico real (OpenFOAM / SU2 para `M = 0.2` y `M = 0.85`).
+### 6. *(Próximo apartado — Fase 4, tras cerrar este bloque laminar)* Modelo algebraico de viscosidad turbulenta ($\nu_t$)
+- Implementación modular en `src/fdm_flow/turbulence.py` manteniendo intacto el camino laminar (`eddy_viscosity=None`).
+- Comparativa directa **laminar vs. $\nu_t$** (Smagorinsky 2D / longitud de mezcla de Prandtl) en los mismos casos y a mayores `Re`: si realmente aporta mejora, hasta qué `Re`, contraste frente a Blasius y ley logarítmica/1/7, y límites físicos (2D vs. turbulencia 3D real, $y^+$ en el primer nodo).
