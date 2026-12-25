@@ -311,14 +311,52 @@ def compute_channel_mass_balance(result: FlowResult) -> tuple[float, float, floa
     return q_in, q_out, rel
 
 
+def _expected_outlet_profile(
+    y_vals: np.ndarray,
+    y0: float,
+    y1: float,
+    u_mean_out: float,
+    inlet_profile: str,
+) -> np.ndarray:
+    """Analytical fully developed outlet profile for wall or free-slip top BC."""
+    h_out = y1 - y0
+    eta = (y_vals - y0) / h_out
+    if inlet_profile == "half_poiseuille":
+        return 1.5 * u_mean_out * eta * (2.0 - eta)
+    return 6.0 * u_mean_out * eta * (1.0 - eta)
+
+
+def _outlet_cf_theory(
+    u_mean_out: float,
+    h_out: float,
+    reynolds: float,
+    inlet_profile: str,
+) -> float:
+    """Analytical bottom-wall Cf = 2 * tau_w* for fully developed outlet flow."""
+    coeff = 6.0 if inlet_profile == "half_poiseuille" else 12.0
+    return float(coeff * u_mean_out / (h_out * reynolds))
+
+
+def _channel_pressure_drop(result: FlowResult) -> float:
+    """Return mean inlet-to-outlet pressure drop between first and last columns."""
+    g = result.case.grid
+    p_in = float(np.mean(result.p[g.fluid_mask[:, 0], 0]))
+    p_out = float(np.mean(result.p[g.fluid_mask[:, -1], -1]))
+    return p_in - p_out
+
+
 def extract_bfs_metrics(result: FlowResult) -> dict[str, float | None]:
-    """Extract separation/reattachment coordinates and Poiseuille recovery for BFS."""
+    """Extract separation/reattachment coordinates and outlet recovery for BFS."""
     meta = result.case.metadata or {}
     g = result.case.grid
     h_chan = float(meta.get("channel_height", g.ly))
     h_step = float(meta.get("step_height", 0.5 * g.ly))
     x_step = float(meta.get("x_step", 0.0))
     u_mean_in = float(meta.get("mean_inlet_velocity", result.case.reference_velocity))
+    top_bc = str(meta.get("top_bc", result.case.north.kind))
+    inlet_profile = str(
+        meta.get("inlet_profile", "half_poiseuille" if top_bc == "slip" else "poiseuille")
+    )
 
     # Lower wall downstream of step
     x_s, tau_s, _ = wall_shear_along_horizontal_wall(result, wall="south", j_wall=0)
@@ -328,28 +366,37 @@ def extract_bfs_metrics(result: FlowResult) -> dict[str, float | None]:
     primary = [xr for xr in reattach_s if xr - x_step > 0.3 * h_step]
     x1 = (primary[0] - x_step) if primary else None
 
-    # Upper wall opposite the step (attached flow has tau_w > 0 with our sign convention)
-    x_n, tau_n, _ = wall_shear_along_horizontal_wall(result, wall="north", j_wall=g.ny - 1)
-    mask_down_n = x_n > x_step + g.dx
-    sep_n = _zero_crossings(x_n[mask_down_n], tau_n[mask_down_n], "pos_to_neg")
-    reatt_n = _zero_crossings(x_n[mask_down_n], tau_n[mask_down_n], "neg_to_pos")
-    x2 = (sep_n[0] - x_step) if sep_n else None
-    x3_candidates = [xr for xr in reatt_n if x2 is not None and (xr - x_step) > x2]
-    x3 = (x3_candidates[0] - x_step) if x3_candidates else None
+    # Upper wall opposite the step only exists when north is a no-slip wall
+    x2: float | None = None
+    x3: float | None = None
+    if top_bc == "wall":
+        x_n, tau_n, _ = wall_shear_along_horizontal_wall(result, wall="north", j_wall=g.ny - 1)
+        mask_down_n = x_n > x_step + g.dx
+        sep_n = _zero_crossings(x_n[mask_down_n], tau_n[mask_down_n], "pos_to_neg")
+        reatt_n = _zero_crossings(x_n[mask_down_n], tau_n[mask_down_n], "neg_to_pos")
+        x2 = (sep_n[0] - x_step) if sep_n else None
+        x3_candidates = [xr for xr in reatt_n if x2 is not None and (xr - x_step) > x2]
+        x3 = (x3_candidates[0] - x_step) if x3_candidates else None
 
     q_in, q_out, rel_err = compute_channel_mass_balance(result)
 
-    # Analytical downstream Poiseuille recovery check at outlet face
+    # Analytical downstream Poiseuille (wall) or half-Poiseuille (slip) recovery at outlet
     u_mean_out = u_mean_in * (h_chan - h_step) / h_chan
-    eta = g.yu / h_chan
-    u_pois = 6.0 * u_mean_out * eta * (1.0 - eta)
+    u_pois = _expected_outlet_profile(g.yu, 0.0, h_chan, u_mean_out, inlet_profile)
     pois_rmse = float(np.sqrt(np.mean((result.u[:, -1] - u_pois) ** 2)))
+    psi = compute_streamfunction(result)
 
     return {
         "x1_over_H": (x1 / h_chan) if x1 is not None else None,
         "x1_over_h": (x1 / h_step) if x1 is not None else None,
         "x2_over_H": (x2 / h_chan) if x2 is not None else None,
         "x3_over_H": (x3 / h_chan) if x3 is not None else None,
+        "pressure_drop": _channel_pressure_drop(result),
+        "u_max": float(np.max(result.u)),
+        "psi_min": float(np.min(psi)),
+        "cf_outlet_theory": _outlet_cf_theory(
+            u_mean_out, h_chan, result.case.reynolds, inlet_profile
+        ),
         "q_in": q_in,
         "q_out": q_out,
         "mass_error_rel": rel_err,
@@ -358,7 +405,7 @@ def extract_bfs_metrics(result: FlowResult) -> dict[str, float | None]:
 
 
 def extract_ffs_metrics(result: FlowResult) -> dict[str, float | None]:
-    """Extract upstream/top separation bubbles and Poiseuille recovery for FFS."""
+    """Extract upstream/top separation bubbles and outlet recovery for FFS."""
     meta = result.case.metadata or {}
     g = result.case.grid
     h_chan = float(meta.get("channel_height", g.ly))
@@ -367,6 +414,10 @@ def extract_ffs_metrics(result: FlowResult) -> dict[str, float | None]:
     j_step = int(meta.get("j_step", 0))
     i_step = int(meta.get("i_step", 0))
     u_mean_in = float(meta.get("mean_inlet_velocity", result.case.reference_velocity))
+    top_bc = str(meta.get("top_bc", result.case.north.kind))
+    inlet_profile = str(
+        meta.get("inlet_profile", "half_poiseuille" if top_bc == "slip" else "poiseuille")
+    )
 
     # Upstream bottom-wall separation point (x < x_step, tau_w: + -> -)
     x_s, tau_s, _ = wall_shear_along_horizontal_wall(result, wall="south", j_wall=0)
@@ -388,17 +439,30 @@ def extract_ffs_metrics(result: FlowResult) -> dict[str, float | None]:
 
     q_in, q_out, rel_err = compute_channel_mass_balance(result)
 
-    # Analytical downstream Poiseuille recovery over [h_step, h_chan]
+    # Analytical downstream Poiseuille (wall) or half-Poiseuille (slip) recovery over [h_step, h_chan]
     h_out = h_chan - h_step
     u_mean_out = u_mean_in * h_chan / h_out
-    eta = (g.yu[j_step:] - h_step) / h_out
-    u_pois = 6.0 * u_mean_out * eta * (1.0 - eta)
+    u_pois = _expected_outlet_profile(g.yu[j_step:], h_step, h_chan, u_mean_out, inlet_profile)
     pois_rmse = float(np.sqrt(np.mean((result.u[j_step:, -1] - u_pois) ** 2)))
+    psi = compute_streamfunction(result)
+    psi_min_up = float(np.min(psi[:, : i_step + 1])) if i_step >= 0 else 0.0
+    psi_min_top = float(np.min(psi[j_step:, i_step:])) if j_step < g.ny else 0.0
 
     return {
         "x_sep_upstream_over_h": (x_sep_up / h_step) if x_sep_up is not None else None,
+        "x_sep_upstream_over_H": (x_sep_up / h_chan) if x_sep_up is not None else None,
         "y_reattach_step_over_h": (y_reatt / h_step) if y_reatt is not None else None,
+        "y_reattach_step_over_H": (y_reatt / h_chan) if y_reatt is not None else None,
         "x_reattach_top_over_h": (x_reatt_top / h_step) if x_reatt_top is not None else None,
+        "x_reattach_top_over_H": (x_reatt_top / h_chan) if x_reatt_top is not None else None,
+        "pressure_drop": _channel_pressure_drop(result),
+        "u_max": float(np.max(result.u)),
+        "psi_min": float(np.min(psi)),
+        "psi_min_upstream": psi_min_up,
+        "psi_min_top": psi_min_top,
+        "cf_outlet_theory": _outlet_cf_theory(
+            u_mean_out, h_out, result.case.reynolds, inlet_profile
+        ),
         "q_in": q_in,
         "q_out": q_out,
         "mass_error_rel": rel_err,
