@@ -92,6 +92,8 @@ class FlowResult:
                 "time_per_step_ms": self.time_per_step_ms,
             },
         }
+        if self.case.metadata is not None:
+            payload["metadata"] = dict(self.case.metadata)
         if include_fields:
             uc, vc = self.cell_centered_velocity()
             payload["x"] = g.xc.tolist()
@@ -113,12 +115,28 @@ def _bc_array(value: float | np.ndarray, size: int, name: str) -> np.ndarray:
 def _extract_bc_vectors(case: CaseSpec) -> dict[str, np.ndarray]:
     ny, nx = case.grid.ny, case.grid.nx
     return {
-        "u_west": _bc_array(case.west.u, ny, "west.u"),
-        "u_east": _bc_array(case.east.u, ny, "east.u"),
+        "u_west": (
+            np.zeros(ny, dtype=np.float64)
+            if case.west.kind == "slip"
+            else _bc_array(case.west.u, ny, "west.u")
+        ),
+        "u_east": (
+            np.zeros(ny, dtype=np.float64)
+            if case.east.kind == "slip"
+            else _bc_array(case.east.u, ny, "east.u")
+        ),
         "u_south": _bc_array(case.south.u, nx + 1, "south.u"),
         "u_north": _bc_array(case.north.u, nx + 1, "north.u"),
-        "v_south": _bc_array(case.south.v, nx, "south.v"),
-        "v_north": _bc_array(case.north.v, nx, "north.v"),
+        "v_south": (
+            np.zeros(nx, dtype=np.float64)
+            if case.south.kind == "slip"
+            else _bc_array(case.south.v, nx, "south.v")
+        ),
+        "v_north": (
+            np.zeros(nx, dtype=np.float64)
+            if case.north.kind == "slip"
+            else _bc_array(case.north.v, nx, "north.v")
+        ),
         "v_west": _bc_array(case.west.v, ny + 1, "west.v"),
         "v_east": _bc_array(case.east.v, ny + 1, "east.v"),
     }
@@ -169,12 +187,12 @@ def _pad_u(
     up = np.empty((u.shape[0] + 2, u.shape[1]), dtype=np.float64)
     up[1:-1, :] = u
 
-    if case.south.kind == "outlet":
+    if case.south.kind in ("outlet", "slip"):
         up[0, :] = u[0, :]
     else:
         up[0, :] = 2.0 * bcs["u_south"] - u[0, :]
 
-    if case.north.kind == "outlet":
+    if case.north.kind in ("outlet", "slip"):
         up[-1, :] = u[-1, :]
     else:
         up[-1, :] = 2.0 * bcs["u_north"] - u[-1, :]
@@ -188,12 +206,12 @@ def _pad_v(
     vp = np.empty((v.shape[0], v.shape[1] + 2), dtype=np.float64)
     vp[:, 1:-1] = v
 
-    if case.west.kind == "outlet":
+    if case.west.kind in ("outlet", "slip"):
         vp[:, 0] = v[:, 0]
     else:
         vp[:, 0] = 2.0 * bcs["v_west"] - v[:, 0]
 
-    if case.east.kind == "outlet":
+    if case.east.kind in ("outlet", "slip"):
         vp[:, -1] = v[:, -1]
     else:
         vp[:, -1] = 2.0 * bcs["v_east"] - v[:, -1]
@@ -266,7 +284,7 @@ def _build_velocity_laplacian(
         # Case 2: out-of-bounds (tangential outer boundary, half-cell away)
         out = ~in_bounds
         if np.any(out):
-            if bc_outer.kind == "outlet":
+            if bc_outer.kind in ("outlet", "slip"):
                 # Zero-gradient ghost = self -> cancels with -coeff in stencil
                 pass
             else:
@@ -299,7 +317,7 @@ def _build_velocity_laplacian(
                     if bc_outer.kind == "outlet":
                         # Zero normal gradient at outlet: neighbor = self -> +coeff cancels -coeff
                         diag[k_out] += coeff
-                    else:
+                    elif bc_outer.kind != "slip":
                         rhs[k_out] += coeff * bc_arr[coord_idx[k_out]]
 
     _ = is_u  # readability clarity
@@ -363,7 +381,7 @@ def _build_pressure_poisson(
         if np.any(out) and outer_bc.kind == "outlet":
             # Dirichlet p = 0 on outer outlet face (distance dx/2 -> ghost = -p_self)
             diag[out] -= 2.0 * coeff
-        # Solid wall / inlet faces satisfy homogeneous Neumann dp/dn = 0 -> no entry.
+        # Solid wall / slip / inlet faces satisfy homogeneous Neumann dp/dn = 0 -> no entry.
 
     add_face(0, -1, inv_dx2, case.west)
     add_face(0, +1, inv_dx2, case.east)

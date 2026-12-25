@@ -101,3 +101,102 @@ def test_ffs_dual_bubbles_and_poiseuille_recovery() -> None:
     assert (m_by_re[400]["x_reattach_top_over_h"] or 0.0) >= (
         m_by_re[100]["x_reattach_top_over_h"] or 0.0
     )
+
+
+def test_bfs_free_slip_top_half_poiseuille_and_zero_shear() -> None:
+    import numpy as np
+
+    case = make_backward_facing_step_case(
+        reynolds=200,
+        nx=160,
+        ny=32,
+        step_height=0.5,
+        downstream_length=20.0,
+        top_bc="slip",
+    )
+    assert case.north.kind == "slip"
+    assert (case.metadata or {})["inlet_profile"] == "half_poiseuille"
+
+    res = solve_flow(
+        case,
+        SolverConfig(advection="quick", dt=0.02, tol=1e-5, max_steps=10000, check_every=100),
+    )
+    assert res.converged
+    assert res.max_div < 1e-10
+    # Symmetry / free-slip ceiling must carry zero vertical velocity and zero shear (du/dy ~ 0).
+    assert np.allclose(res.v[-1, :], 0.0, atol=1e-14)
+    # Outlet velocity should peak at the top free-slip surface, not drop to zero.
+    assert res.u[-1, -1] > res.u[res.case.grid.ny // 2, -1]
+
+    m = extract_bfs_metrics(res)
+    assert m["mass_error_rel"] < 1e-10
+    assert m["outlet_poiseuille_rmse"] < 0.02
+    assert m["x1_over_h"] is not None and m["x1_over_h"] > 0.0
+    assert m["x2_over_H"] is None and m["x3_over_H"] is None
+
+
+def test_ffs_free_slip_top_and_step_sweep_bundle() -> None:
+    import json
+
+    from fdm_flow.sweeps import build_step_sweep_bundle, run_step_sweep
+
+    heights = (0.25, 0.50)
+    bfs_entries = run_step_sweep(
+        "backward_facing_step",
+        reynolds=200,
+        step_heights=heights,
+        top_bc="slip",
+        nx=120,
+        ny=24,
+        downstream_length=16.0,
+        tol=1e-4,
+        max_steps=8000,
+    )
+    ffs_entries = run_step_sweep(
+        "forward_facing_step",
+        reynolds=200,
+        step_heights=heights,
+        top_bc="slip",
+        nx=120,
+        ny=24,
+        upstream_length=4.0,
+        downstream_length=12.0,
+        tol=1e-4,
+        max_steps=10000,
+    )
+
+    assert all(e.result.converged for e in bfs_entries + ffs_entries)
+    assert all(e.metrics["mass_error_rel"] < 1e-10 for e in bfs_entries + ffs_entries)
+    # Taller BFS step gives longer dimensional reattachment x1 / H.
+    assert (bfs_entries[1].metrics["x1_over_H"] or 0.0) > (
+        bfs_entries[0].metrics["x1_over_H"] or 0.0
+    )
+    # Taller FFS step accelerates flow more and produces higher pressure drop.
+    assert (ffs_entries[1].metrics["u_max"] or 0.0) > (
+        ffs_entries[0].metrics["u_max"] or 0.0
+    )
+    assert (ffs_entries[1].metrics["pressure_drop"] or 0.0) > (
+        ffs_entries[0].metrics["pressure_drop"] or 0.0
+    )
+
+    bundle = build_step_sweep_bundle(bfs_entries, ffs_entries, include_fields=True, stride_x=2)
+    encoded = json.dumps(bundle)
+    decoded = json.loads(encoded)
+    assert decoded["schema_version"] == "1.0"
+    assert decoded["top_bc"] == "slip"
+    assert decoded["inlet_profile"] == "half_poiseuille"
+    assert decoded["controls"]["geometry"] == ["backward_facing_step", "forward_facing_step"]
+    assert decoded["controls"]["step_heights"] == [0.25, 0.5]
+    assert len(decoded["cases"]["backward_facing_step"]) == 2
+    assert len(decoded["cases"]["forward_facing_step"]) == 2
+    sample_field = decoded["cases"]["forward_facing_step"][0]["field"]
+    assert set(sample_field.keys()) == {"x", "y", "u", "v", "p", "psi", "omega", "solid"}
+
+
+def test_step_top_bc_validation() -> None:
+    import pytest
+
+    with pytest.raises(ValueError):
+        make_backward_facing_step_case(reynolds=100, top_bc="invalid")  # type: ignore[arg-type]
+    with pytest.raises(ValueError):
+        make_forward_facing_step_case(reynolds=100, inlet_profile="invalid")  # type: ignore[arg-type]
